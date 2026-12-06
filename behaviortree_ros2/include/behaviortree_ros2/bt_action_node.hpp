@@ -386,6 +386,9 @@ inline NodeStatus RosActionNode<T>::tick()
     goal_received_ = false;
     server_missing_since_ = rclcpp::Time(0, 0, now().get_clock_type());
     future_goal_handle_ = {};
+    // Forget the previous goal's handle, so that a cancel arriving before this goal's response
+    // reaches this goal (through future_goal_handle_), not the finished previous one.
+    goal_handle_.reset();
     on_feedback_state_change_ = NodeStatus::RUNNING;
     result_ = {};
 
@@ -411,11 +414,17 @@ inline NodeStatus RosActionNode<T>::tick()
         };
     //--------------------
     goal_options.result_callback = [this](const WrappedResult& result) {
-      if(goal_handle_->get_goal_id() == result.goal_id)
+      // goal_handle_ is null after a rejected goal; a late result from an earlier goal must not
+      // dereference it.
+      if(goal_handle_ && goal_handle_->get_goal_id() == result.goal_id)
       {
         RCLCPP_DEBUG(logger(), "result_callback");
         result_ = result;
         emitWakeUpSignal();
+      }
+      else
+      {
+        RCLCPP_DEBUG(logger(), "result_callback: result of an untracked goal ignored");
       }
     };
     //--------------------
@@ -560,6 +569,11 @@ inline void RosActionNode<T>::cancelGoal()
       {
         goal_handle_ = future_goal_handle_.get();
         future_goal_handle_ = {};
+        // A rejected goal's future yields a null handle; there is nothing to cancel.
+        if(!goal_handle_)
+        {
+          return;
+        }
       }
     }
     else
